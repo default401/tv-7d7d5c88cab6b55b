@@ -123,7 +123,7 @@ html,body{margin:0;width:1280px;height:720px;overflow:hidden;background:#0b1020;
 // Remote keys: SRAF exposes VK_* constants; fall back to the usual codes.
 var W = window;
 var K = { UP: W.VK_UP || 38, DOWN: W.VK_DOWN || 40, LEFT: W.VK_LEFT || 37, RIGHT: W.VK_RIGHT || 39, OK: W.VK_ENTER || 13,
-  CH_UP: W.VK_CHANNEL_UP || 427, CH_DOWN: W.VK_CHANNEL_DOWN || 428, PG_UP: 33, PG_DOWN: 34, YELLOW: W.VK_YELLOW || 405,
+  CH_UP: W.VK_CHANNEL_UP || 427, CH_DOWN: W.VK_CHANNEL_DOWN || 428, PG_UP: 33, PG_DOWN: 34, YELLOW: W.VK_YELLOW || 405, BLUE: W.VK_BLUE || 406,
   PLAY: W.VK_PLAY || 415, PAUSE: W.VK_PAUSE || 19, PLAYPAUSE: W.VK_PLAY_PAUSE || 463, FF: W.VK_FAST_FWD || 417, REW: W.VK_REWIND || 412 };
 var BACK = [W.VK_BACK, 8, 27, 461].filter(function(x){ return x; });
 
@@ -396,7 +396,7 @@ function osd(on){
   if (P.mode === 'live') {
     var c = B.st[0].items[P.live]; if (!c) return;
     o.querySelector('.t').textContent = (c.num ? c.num + '   ' : '') + c.name;
-    o.querySelector('.s').textContent = B.st[0].cats[B.st[0].ci].category_name + '   ·   Up/Down change   ·   Yellow switch decoder (' + P.engine + ')   ·   Back list';
+    o.querySelector('.s').textContent = B.st[0].cats[B.st[0].ci].category_name + '   ·   Up/Down change   ·   Yellow decoder (' + P.engine + ')   ·   Blue latency (' + (latMode() === 'low' ? 'low' : 'no-sync') + ')   ·   Back';
     $('pbar').style.display = 'none';
   } else if (P.vod) {
     o.querySelector('.t').textContent = P.vod.title;
@@ -411,6 +411,14 @@ function bar(){
   if (!d || !isFinite(d)) { $('prog').firstChild.style.width = '0'; $('ptime').firstChild.textContent = fmt(t); $('ptime').lastChild.textContent = ''; return; }
   $('prog').firstChild.style.width = (t / d * 100) + '%'; $('ptime').firstChild.textContent = fmt(t); $('ptime').lastChild.textContent = fmt(d);
 }
+
+// Latency: 'low' chases the live edge (~2s, max 6s); 'nosync' plays straight through
+// the buffer with no catch-up (smoother on a weak line, but drifts behind live).
+function latMode(){ return store.get('lat', 'low'); }
+function latOpts(){ var o = { enableWorker: false, lazyLoad: false };
+  if (latMode() === 'low') { o.liveBufferLatencyChasing = true; o.liveBufferLatencyMaxLatency = 6; o.liveBufferLatencyMinRemain = 2; }
+  else { o.liveBufferLatencyChasing = false; }
+  return o; }
 
 // Live: mpegts.js first; the TV's own TS decoder as fallback (it may also carry AC-3/E-AC-3 audio).
 function playLive(idx, engine){
@@ -432,8 +440,7 @@ function playLive(idx, engine){
   V.onplaying = ok;
   V.onerror = function(){ fail('decoder error ' + (V.error ? V.error.code : '')); };
   if (engine === 'mpegts') {
-    P.mp = mpegts.createPlayer({ type: 'mpegts', isLive: true, url: url },
-      { enableWorker: false, lazyLoad: false, liveBufferLatencyChasing: true, liveBufferLatencyMaxLatency: 6, liveBufferLatencyMinRemain: 2 });
+    P.mp = mpegts.createPlayer({ type: 'mpegts', isLive: true, url: url }, latOpts());
     P.mp.on(mpegts.Events.ERROR, function(t, d){ fail(t + ' ' + d); });
     P.mp.attachMediaElement(V); P.mp.load();
     var pr = P.mp.play(); if (pr && pr.catch) pr.catch(function(){});
@@ -448,6 +455,8 @@ function liveKey(k, back){
   if (k === K.UP || k === K.CH_UP) return playLive(Math.max(0, P.live - 1));
   if (k === K.DOWN || k === K.CH_DOWN) return playLive(Math.min(n - 1, P.live + 1));
   if (k === K.YELLOW) return playLive(P.live, P.engine === 'mpegts' ? 'native' : 'mpegts');
+  if (k === K.BLUE) { store.set('lat', latMode() === 'low' ? 'nosync' : 'low');
+    playLive(P.live); msg('Latency: ' + (latMode() === 'low' ? 'Low — near live' : 'No sync — smooth'), 2500); return; }
   osd(true);
 }
 
