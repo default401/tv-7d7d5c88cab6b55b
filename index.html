@@ -542,7 +542,16 @@ setInterval(tick, 15000); tick();
 function start(){ show('browse'); setZone('cats'); var t = +store.get('tab', 0); openTab(t >= 0 && t < TABS.length ? t : 0); }
 // Built-in login (private build, not published); the login screen still appears if it stops working.
 var BUILTIN = { host: '', user: '', pass: '' };
-LOGIN = store.get('login', null) || BUILTIN;
-if (LOGIN && LOGIN.host) start(); else openLogin('');
+// Login can be passed in the URL hash (#h=..&u=..&p=..) so a credential-free public
+// build still auto-logs-in from the tile's own link. Saved, then the hash is cleared.
+var hp = {}; (location.hash || '').replace(/^#/, '').split('&').forEach(function(kv){ var i = kv.indexOf('='); if (i > 0) hp[kv.slice(0, i)] = decodeURIComponent(kv.slice(i + 1)); });
+if (hp.h && hp.u) {
+  LOGIN = { host: normHost(hp.h), user: hp.u, pass: hp.p || '' }; store.set('login', LOGIN);
+  try { history.replaceState(null, '', location.pathname); } catch(e){}
+  start();
+} else {
+  LOGIN = store.get('login', null) || BUILTIN;
+  if (LOGIN && LOGIN.host) start(); else openLogin('');
+}
 </script>
 </body></html>
