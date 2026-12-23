@@ -552,24 +552,39 @@ function tick(){ var d = new Date(); $('clock').textContent = pad(d.getHours()) 
 setInterval(tick, 15000); tick();
 
 // ---------- Phone link ----------
-// AbuOmarTV on a phone reaches this page through the TV's own companion-screen relay (HbbTV app-to-app):
-// we wait on the relay's local side, it pairs us with a phone on the remote side and passes text both ways.
-var PH = [];   // phones connected now
-function phoneListen(id){
-  var w, paired = false;
-  try { w = new WebSocket('ws://127.0.0.1:7681/local/hbbtv/' + id + 'abuomartv'); } catch(e){ return; }
+// AbuOmarTV on a phone and this page meet at the TV's own MQTT broker: the phone the way any remote app does, this page
+// on the broker's websocket port. The login is the one built into every VIDAA remote app, not a secret of ours.
+var PH = null;   // the connection, once the broker has accepted us
+function bytes(s){ return [].slice.call(new TextEncoder().encode(s)); }
+function mqStr(s){ var b = bytes(s); return [b.length >> 8, b.length & 255].concat(b); }
+function mqPacket(type, body){ var n = body.length, h = [type]; do { h.push(n > 127 ? n % 128 | 128 : n); n = n >> 7; } while (n); return new Uint8Array(h.concat(body)); }
+function tell(o){ if (PH) PH.send(mqPacket(0x30, mqStr('abuomartv/phone').concat(bytes(JSON.stringify(o))))); }
+function greet(){ tell({ pos: POS, lastep: store.get('lastep', {}) }); }
+function phoneLink(){
+  var w, buf = [];
+  try { w = new WebSocket('ws://127.0.0.1:10001/', 'mqtt'); } catch(e){ return; }
+  w.binaryType = 'arraybuffer';
+  w.onopen = function(){ w.send(mqPacket(0x10, mqStr('MQTT').concat([4, 0xC2, 0, 30], mqStr('batata_' + Math.random().toString(36).slice(2)), mqStr('hisenseservice'), mqStr('multimqttservice')))); };
   w.onmessage = function(e){
-    if (!paired) {
-      if (e.data !== 'pairingcompleted') return;
-      paired = true; PH.push(w);
-      w.send(JSON.stringify({ pos: POS, lastep: store.get('lastep', {}) }));
-      return phoneListen(id);   // this socket is taken now, so the next phone needs a new one
+    buf = buf.concat([].slice.call(new Uint8Array(e.data)));
+    for (;;) {
+      var i = 1, n = 0, m = 1, b;
+      do { b = buf[i++]; n += (b & 127) * m; m *= 128; } while (b & 128);
+      if (buf.length < i + n) return;   // the rest is still on its way
+      phoneSaid(w, buf[0], buf.slice(i, i + n)); buf = buf.slice(i + n);
     }
-    var m; try { m = JSON.parse(e.data) || {}; } catch(x){ return; }
-    if (m.play) phonePlay(m.play);
-    else if (m.seek >= 0 && P.mode === 'vod') seekBy(m.seek - (P.seekTo != null ? P.seekTo : V.currentTime));
   };
-  w.onclose = function(){ PH = PH.filter(function(x){ return x !== w; }); if (!paired) setTimeout(function(){ phoneListen(id); }, 3000); };
+  w.onclose = function(){ PH = null; setTimeout(phoneLink, 3000); };
+}
+function phoneSaid(w, type, x){
+  if (type === 0x20) { if (x[1] === 0) w.send(mqPacket(0x82, [0, 1].concat(mqStr('abuomartv/tv'), [0]))); }   // let in: ask for the phones' messages
+  else if (type === 0x90) { PH = w; greet(); }
+  else if (type >> 4 === 3) {
+    var m; try { m = JSON.parse(new TextDecoder().decode(new Uint8Array(x.slice(2 + (x[0] << 8 | x[1]))))) || {}; } catch(e){ return; }
+    if (m.hi) greet();
+    else if (m.play) phonePlay(m.play);
+    else if (m.seek >= 0 && P.mode === 'vod') seekBy(m.seek - (P.seekTo != null ? P.seekTo : V.currentTime));
+  }
 }
 function phonePlay(m){
   var it = m.item || {};   // comes from the network: ids must be numbers and the extension a plain word, they end up in stream URLs
@@ -593,16 +608,10 @@ function phoneState(){
   if (c) { o.key = 'l' + c.stream_id; o.title = c.name; o.sub = L.cats[L.ci].category_name; }
   if (P.mode === 'vod') { o.key = P.vod.key; o.title = P.vod.title; o.sub = P.vod.sub; o.paused = V.paused;
     o.t = Math.floor(P.seekTo != null ? P.seekTo : V.currentTime); o.d = isFinite(V.duration) ? Math.floor(V.duration) : 0; }
-  return JSON.stringify(o);
+  return o;
 }
-setInterval(function(){   // every second even when nothing changes: silence tells the phone this page is gone
-  if (PH.length) { var s = phoneState(); PH.forEach(function(w){ try { w.send(s); } catch(e){} }); }
-}, 1000);
-phoneListen('');
-// Some relays only join addresses carrying their own id, which the TV's DIAL service gives out.
-fetch('http://127.0.0.1:56789/apps/HbbTV').then(function(r){ return r.text(); }).then(function(t){
-  var m = /\/remote\/hbbtv\/([^\/<]+\/)/.exec(t); if (m) phoneListen(m[1]);
-}).catch(function(){});
+setInterval(function(){ tell(phoneState()); }, 1000);   // also when nothing changes: silence tells the phone this page is gone
+phoneLink();
 
 // ---------- Start ----------
 function start(){ show('browse'); setZone('cats'); var t = +store.get('tab', 0); openTab(t >= 0 && t < TABS.length ? t : 0); }
