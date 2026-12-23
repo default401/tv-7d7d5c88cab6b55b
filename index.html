@@ -143,7 +143,8 @@ function dur(d){ var p = String(d || '').split(':'); if (p.length < 2) return d 
   var h = +p[0], m = +p[1]; return (h ? h + 'h ' : '') + (m ? m + 'm' : ''); }
 
 var S = { screen: '' };
-function show(name){ ['login','browse','detail','player'].forEach(function(n){ $(n).className = 'screen' + (n === name ? ' on' : '') + (n === 'detail' ? ' ' + D.kind : ''); }); S.screen = name; }
+function show(name){ ['login','browse','detail','player'].forEach(function(n){ $(n).className = 'screen' + (n === name ? ' on' : '') + (n === 'detail' ? ' ' + D.kind : ''); }); S.screen = name;
+  (name === 'browse' ? [catsG, itemsG] : name === 'detail' ? [epsG] : []).forEach(function(g){ g.go(true); }); }   // a list filled while hidden had no height, so it drew almost nothing
 
 // ---------- Xtream API (the TV browser does not enforce CORS, so it calls the server directly) ----------
 var LOGIN;
@@ -200,7 +201,7 @@ var TABS = [
   { id: 'movies', cats: 'get_vod_categories',    items: 'get_vod_streams' },
   { id: 'series', cats: 'get_series_categories', items: 'get_series' }
 ];
-var B = { tab: 0, zone: 'cats', st: [{ cache: {} }, { cache: {} }, { cache: {} }], ok: false, loadT: null };
+var B = { tab: 0, zone: 'cats', st: [{ cache: {} }, { cache: {} }, { cache: {} }], ok: false, loadT: null, play: 0 };
 function cur(){ return B.st[B.tab]; }
 function idOf(it){ return it.stream_id || it.series_id; }
 
@@ -231,7 +232,7 @@ function openTab(t){
     for (var i = 0; i < s.cats.length; i++) if (s.cats[i].category_id == last) { s.ci = i; break; }
     if (B.tab !== t) return;
     catsG.reset(s.cats.length, s.ci); loadItems();
-  }).catch(function(e){ if (!B.ok) return openLogin('Could not connect: ' + e.message); if (B.tab === t) status('Could not load: ' + e.message); });
+  }).catch(function(e){ B.play = 0; if (!B.ok) return openLogin('Could not connect: ' + e.message); if (B.tab === t) status('Could not load: ' + e.message); });
 }
 function showItems(){ var s = cur(); if (!s.items) return loadItems(); itemsG.reset(s.items.length, s.ii); status(s.items.length ? '' : 'Nothing here.'); }
 function pickCat(i){
@@ -248,6 +249,7 @@ function loadItems(){
     s.items = list; s.ii = 0; var want = store.get('lastitem', {})[T.id];
     for (var k = 0; k < list.length; k++) if (idOf(list[k]) == want) { s.ii = k; break; }
     showItems();
+    if (B.play && T.id === 'live') { var hit = list.length && idOf(list[s.ii]) == B.play; B.play = 0; if (hit) playLive(s.ii); }
   };
   if (s.cache[c.category_id]) return done(s.cache[c.category_id]);
   var tab = B.tab, ci = s.ci; itemsG.reset(0); status('Loading...', true);
@@ -255,7 +257,7 @@ function loadItems(){
     // shortcut: lists stay in memory for the session only; a provider with enormous catalogues could strain the TV's RAM.
     s.cache[c.category_id] = Array.isArray(list) ? list : [];
     if (B.tab === tab && s.ci === ci) done(s.cache[c.category_id]);
-  }).catch(function(e){ if (B.tab === tab && s.ci === ci) status('Could not load: ' + e.message); });
+  }).catch(function(e){ B.play = 0; if (B.tab === tab && s.ci === ci) status('Could not load: ' + e.message); });
 }
 function browseKey(k, back){
   var s = cur(), g = itemsG, c = g.cols, i = g.sel;
@@ -323,11 +325,12 @@ function playMovie(fromStart){
   playVod({ key: 'm' + it.stream_id, title: it.name, url: mediaUrl('movie', it.stream_id, D.ext), start: fromStart || !p ? 0 : p.t });
 }
 
-function openSeries(it){
-  D.kind = 'series'; D.item = it; D.seasons = []; D.eps = []; show('detail');
+function openSeries(it, play){
+  if (play) remember('lastep', it.series_id, play);
+  D.kind = 'series'; D.item = it; D.seasons = []; D.eps = []; epsG.reset(0); show('detail');
   fillDetail(it.name, it.cover, meta([String(it.releaseDate || it.release_date || '').slice(0, 4), it.rating && '★ ' + it.rating, it.genre]),
     it.plot, firstOf(it.backdrop_path));
-  $('seasons').innerHTML = ''; epsG.reset(0); $('dstat').innerHTML = '<div class="spin"></div>'; seriesZone('eps');
+  $('seasons').innerHTML = ''; $('dstat').innerHTML = '<div class="spin"></div>'; seriesZone('eps');
   api('get_series_info', '&series_id=' + it.series_id).then(function(j){
     if (D.item !== it) return;
     var e = (j && j.episodes) || {}, g = [], k;
@@ -340,6 +343,7 @@ function openSeries(it){
     for (k = 0; k < g.length; k++) if (g[k].n == last.s) { si = k; break; }
     g[si].eps.forEach(function(ep, x){ if (ep.id == last.e) ei = x; });
     pickSeason(si, ei);
+    if (play && D.eps[ei].id == play.e) playEp(ei);
   }).catch(function(e){ if (D.item === it) $('dstat').textContent = 'Could not load episodes: ' + e.message; });
 }
 function pickSeason(si, ei){
@@ -451,7 +455,7 @@ function playLive(idx, engine){
 }
 function liveKey(k, back){
   var n = B.st[0].items.length;
-  if (back) { stopStream(); P.mode = ''; show('browse'); setZone('items'); itemsG.go(true); itemsG.refresh(P.live); return; }
+  if (back) { stopStream(); P.mode = ''; show('browse'); setZone('items'); itemsG.refresh(P.live); return; }
   if (k === K.UP || k === K.CH_UP) return playLive(Math.max(0, P.live - 1));
   if (k === K.DOWN || k === K.CH_DOWN) return playLive(Math.min(n - 1, P.live + 1));
   if (k === K.YELLOW) return playLive(P.live, P.engine === 'mpegts' ? 'native' : 'mpegts');
@@ -546,6 +550,59 @@ try { if (W.sraf_ext && sraf_ext.view && sraf_ext.view.hideCursor) sraf_ext.view
 
 function tick(){ var d = new Date(); $('clock').textContent = pad(d.getHours()) + ':' + pad(d.getMinutes()); }
 setInterval(tick, 15000); tick();
+
+// ---------- Phone link ----------
+// AbuOmarTV on a phone reaches this page through the TV's own companion-screen relay (HbbTV app-to-app):
+// we wait on the relay's local side, it pairs us with a phone on the remote side and passes text both ways.
+var PH = [];   // phones connected now
+function phoneListen(id){
+  var w, paired = false;
+  try { w = new WebSocket('ws://127.0.0.1:7681/local/hbbtv/' + id + 'abuomartv'); } catch(e){ return; }
+  w.onmessage = function(e){
+    if (!paired) {
+      if (e.data !== 'pairingcompleted') return;
+      paired = true; PH.push(w);
+      w.send(JSON.stringify({ pos: POS, lastep: store.get('lastep', {}) }));
+      return phoneListen(id);   // this socket is taken now, so the next phone needs a new one
+    }
+    var m; try { m = JSON.parse(e.data) || {}; } catch(x){ return; }
+    if (m.play) phonePlay(m.play);
+    else if (m.seek >= 0 && P.mode === 'vod') seekBy(m.seek - (P.seekTo != null ? P.seekTo : V.currentTime));
+  };
+  w.onclose = function(){ PH = PH.filter(function(x){ return x !== w; }); if (!paired) setTimeout(function(){ phoneListen(id); }, 3000); };
+}
+function phonePlay(m){
+  var it = m.item || {};   // comes from the network: ids must be numbers and the extension a plain word, they end up in stream URLs
+  if (S.screen === 'login' || !(+(m.kind === 'series' ? it.series_id : it.stream_id) > 0)) return;
+  if (!/^\w{2,4}$/.test(it.container_extension)) it.container_extension = 'mp4';
+  if (P.mode === 'vod') savePos(false);
+  stopStream(); P.mode = ''; P.vod = null; msg('');
+  if (m.kind === 'movies') { openMovie(it); playMovie(!m.resume); }
+  else if (m.kind === 'series') openSeries(it, m.ep);
+  else {
+    var L = B.st[0]; show('browse'); setZone('items');   // first, while the list on screen still has its items
+    L.items = null; B.play = it.stream_id;
+    remember('lastcat', 'live', it.category_id); remember('lastitem', 'live', it.stream_id);
+    (L.cats || []).forEach(function(c, i){ if (c.category_id == it.category_id) L.ci = i; });
+    openTab(0);
+  }
+}
+function phoneState(){
+  var L = B.st[0], c = P.mode === 'live' && L.items && L.items[P.live], o = { on: P.mode, busy: $('pspin').style.display === 'block',
+    msg: $(S.screen === 'player' ? 'msg' : S.screen === 'detail' ? 'dstat' : 'status').textContent };
+  if (c) { o.key = 'l' + c.stream_id; o.title = c.name; o.sub = L.cats[L.ci].category_name; }
+  if (P.mode === 'vod') { o.key = P.vod.key; o.title = P.vod.title; o.sub = P.vod.sub; o.paused = V.paused;
+    o.t = Math.floor(P.seekTo != null ? P.seekTo : V.currentTime); o.d = isFinite(V.duration) ? Math.floor(V.duration) : 0; }
+  return JSON.stringify(o);
+}
+setInterval(function(){   // every second even when nothing changes: silence tells the phone this page is gone
+  if (PH.length) { var s = phoneState(); PH.forEach(function(w){ try { w.send(s); } catch(e){} }); }
+}, 1000);
+phoneListen('');
+// Some relays only join addresses carrying their own id, which the TV's DIAL service gives out.
+fetch('http://127.0.0.1:56789/apps/HbbTV').then(function(r){ return r.text(); }).then(function(t){
+  var m = /\/remote\/hbbtv\/([^\/<]+\/)/.exec(t); if (m) phoneListen(m[1]);
+}).catch(function(){});
 
 // ---------- Start ----------
 function start(){ show('browse'); setZone('cats'); var t = +store.get('tab', 0); openTab(t >= 0 && t < TABS.length ? t : 0); }
