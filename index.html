@@ -282,7 +282,7 @@ function browseKey(k, back){
   else if (k === K.RIGHT) { if (c > 1 && i % c < c - 1) g.move(i + 1); }
   else if (k === K.PG_UP || k === K.CH_UP) g.move(i - g.page());
   else if (k === K.PG_DOWN || k === K.CH_DOWN) g.move(i + g.page());
-  else if (k === K.OK && s.items[i]) {
+  else if (k === K.OK && s.items && s.items[i]) {
     remember('lastitem', TABS[B.tab].id, idOf(s.items[i]));
     ({ live: playLive, movies: openMovie, series: openSeries })[TABS[B.tab].id](TABS[B.tab].id === 'live' ? i : s.items[i]);
   }
@@ -530,7 +530,8 @@ function exitApp(){
   try { if (W.sraf_ext && sraf_ext.ui && sraf_ext.ui.exitBrowser) return sraf_ext.ui.exitBrowser(); } catch(e){}
   try { W.close(); } catch(e){}
 }
-document.addEventListener('keydown', function(e){
+document.addEventListener('keydown', onKey);
+function onKey(e){
   var k = e.keyCode, back = BACK.indexOf(k) >= 0;
   if (S.screen === 'login') {
     if (k === K.DOWN || (k === K.OK && lf < 3)) { lf = Math.min(3, lf + 1); loginFocus(); e.preventDefault(); }
@@ -543,7 +544,7 @@ document.addEventListener('keydown', function(e){
   if (S.screen === 'browse') browseKey(k, back);
   else if (S.screen === 'detail') detailKey(k, back);
   else if (S.screen === 'player') (P.mode === 'live' ? liveKey : vodKey)(k, back);
-});
+}
 
 // Ask the SRAF browser to hand arrow keys to the page instead of moving its cursor.
 try { if (W.sraf_ext && sraf_ext.view && sraf_ext.view.hideCursor) sraf_ext.view.hideCursor(); } catch(e){}
@@ -583,6 +584,8 @@ function phoneSaid(w, type, x){
     var m; try { m = JSON.parse(new TextDecoder().decode(new Uint8Array(x.slice(2 + (x[0] << 8 | x[1]))))) || {}; } catch(e){ return; }
     if (m.hi) greet();
     else if (m.play) phonePlay(m.play);
+    // The phone's player buttons. A real key press would go to the TV's Home menu whenever that is open over this page.
+    else if (m.key && S.screen === 'player') onKey({ keyCode: m.key === 'BACK' ? 8 : K[m.key], preventDefault: function(){} });
     else if (m.seek >= 0 && P.mode === 'vod') seekBy(m.seek - (P.seekTo != null ? P.seekTo : V.currentTime));
   }
 }
